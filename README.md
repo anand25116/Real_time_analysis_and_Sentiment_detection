@@ -1,290 +1,78 @@
-# 🛒 Real-Time Analysis & Sentiment Detection of Amazon Electronics Reviews
+# Real-time review sentiment: a streaming pipeline
 
-**Authors:**
+Streams about 1.5 million real Amazon Electronics reviews through Kafka, scores each one with a
+sentiment model as it arrives, rolls them into event-time windows, and raises an alert when a
+product's negative reviews suddenly spike. Late and out-of-order events, crash recovery and data
+quality are handled explicitly, and every run is tested.
 
-* **Anand Nareshkumar Patel**, Department of Computer Science, Rutgers University
-* **Anish Vishnu Shirodkar**, Department of Computer Science, Rutgers University
-* **Santanu Agarwal**, Department of Computer Science, Rutgers University 
+**Project page with interactive results:** [anand25116.github.io/projects/review-stream](https://anand25116.github.io/projects/review-stream/)
 
-📄 **Paper (NeurIPS-style write-up):** *Included in repository*
-🎥 **Video Demo:** [https://drive.google.com/drive/folders/1pZVumiUZ8kDg64_L9Nos3egtc8w0X0O4](https://drive.google.com/drive/folders/1pZVumiUZ8kDg64_L9Nos3egtc8w0X0O4)
----
+## Architecture
 
-## 📌 Overview
-
-This project implements an **end-to-end sentiment classification pipeline** on large-scale
-**Amazon Electronics reviews**, using:
-
-### 🔹 Baseline Model
-
-* **TF-IDF + Logistic Regression**
-
-### 🔹 Transformer Models
-
-* **DistilBERT**
-* **RoBERTa**
-
-We compare:
-
-* Prediction accuracy
-* Computational efficiency
-* Contextual understanding
-* Interpretability trade-offs
-
-In addition, we extract **topics from positive vs negative reviews** and build a **Streamlit real-time review simulator** that streams reviews, visualizes model predictions, and shows product information.
-
----
-
-## 🎯 Motivation
-
-* Amazon review volume makes **manual trend analysis impossible**
-* Sellers need **fast detection of dissatisfaction spikes**
-* Users care about aspects like **battery life, durability, and performance**
-* Transformers capture **context, negation, sarcasm**, unlike Bag-of-Words
-
-Our model:
-
-* Classifies reviews into **negative (0), neutral (1), positive (2)**
-* Shows major **product aspect mentions**
-* Streams **live review sentiment**
-
----
-
-## 📂 Dataset Summary
-
-### 🟦 Source
-
-* **Amazon Reviews 2023 — McAuley-Lab (Electronics subset)**
-* ~100,000 reviews sampled using chunk-loading for memory efficiency
-
-Each record includes:
-
-* review text
-* star rating (1–5)
-* timestamp
-* product identifier
-
-### 🟩 Sentiment Mapping
-
-| Star Rating | Sentiment    |
-| ----------- | ------------ |
-| ⭐ 1–2       | Negative (0) |
-| ⭐ 3         | Neutral (1)  |
-| ⭐ 4–5       | Positive (2) |
-
-### 🟨 Supplementary Dataset (for Streamlit UI)
-
-* **Kaggle Amazon Sales**
-* Images, product names, pricing
-
-Not used in training — used for **visual context**.
-
----
-
-## 🧹 Data Cleaning Pipeline
-
-* Load via chunked `pandas.read_json(..., chunksize=50000)`
-* Lower-casing
-* Strip HTML tags
-* Remove URLs
-* Keep only alphabetic content
-* Filter short reviews
-* Convert UNIX timestamps
-* Compute review length feature
-* Save **electronics_reviews_clean.csv**
-
----
-
-## 🧪 Baseline Model: TF-IDF + Logistic Regression
-
-* `TfidfVectorizer(max_features=20000, ngram_range=(1,2))`
-* Stratified train-test split (80/20)
-* `LogisticRegression(max_iter=1000, solver="lbfgs")`
-
-Artifacts saved:
-
-```
-models/tfidf.pkl
-models/logreg.pkl
-models/baseline_config.pkl
+```mermaid
+flowchart LR
+    A[Hugging Face<br/>Amazon Reviews 2023<br/>Electronics, 22.6 GB] -->|source.py<br/>streamed slice, resumable| B[(Bronze<br/>reviews.parquet<br/>products.parquet)]
+    B -->|model.py<br/>time-based split| M[TF-IDF +<br/>logistic regression]
+    B -->|producer.py<br/>arrival order, late events| K{{Kafka topic 'reviews'<br/>Redpanda, 6 partitions<br/>keyed by product}}
+    K -->|consumer.py| C[Score → event-time windows<br/>watermark → spike alerts]
+    M --> C
+    C -->|one transaction per batch<br/>results + offsets + state| D[(DuckDB<br/>scored_reviews, windows,<br/>alerts, checkpoint)]
+    D -->|quality.py| Q[8 data checks]
+    D -->|export.py| J[site_data/review_stream.json] --> P[Portfolio page]
 ```
 
----
+## What makes it a streaming pipeline, not a script
 
-## 🤖 Transformer Training
+| Concern | How it is handled |
+|---|---|
+| **Big source, small machine** | The 22.6 GB file is streamed over HTTP and cut at 1.5M reviews. A dropped connection resumes with an HTTP `Range` request from the last byte. |
+| **Event time vs arrival time** | Every review gets a deterministic delivery delay (mostly hours, ~1% weeks late), and is replayed in *arrival* order. Windows use the review's own timestamp. |
+| **Watermarks** | The watermark is the slowest partition's latest event time minus 14 days of allowed lateness, so one fast partition can't close windows early. |
+| **Late data** | Reviews for windows that have already closed are kept and counted as *too late*, but never silently change published numbers. |
+| **Exactly-once results** | Results, consumer offsets and window state are committed in the same DuckDB transaction. After a crash the consumer restores the checkpoint and replays; duplicates are dropped by key. A test kills the consumer mid-run and checks the output is identical. |
+| **Alerts** | When a product's weekly window closes, its negative share is compared with its previous 8 weeks (binomial z ≥ 3, +15 points, ≥ 15 reviews). |
+| **No look-ahead** | The model trains on the oldest 20% of reviews and the stream starts after that, so it never scores a review it learned from. |
+| **Privacy** | Reviewer IDs are replaced by short hashes at ingestion. |
 
-Both models fine-tuned using Hugging Face `Trainer`.
+## Data checks (`make check`)
 
-### 🟦 DistilBERT
+| Check | Severity |
+|---|---|
+| Every produced message is scored exactly once | error |
+| Checkpointed offsets account for every message | error |
+| Stars 1–5, predictions 0–2, probabilities sum to 1 | error |
+| **Streaming windows equal a batch `GROUP BY`** over the same reviews | error |
+| A review is only "too late" if its window had closed when it arrived | error |
+| Every alert points at a window with ≥ 15 reviews | error |
+| Too-late share under 5% | warn |
+| Model beats the majority-class baseline, macro F1 ≥ 0.55 | warn |
 
-* `distilbert-base-uncased`
-* `num_labels=3`
-* Batch-size=16
-* Epochs=2
-* `max_length=256`
+`pytest` covers windowing and watermark rules, resumable download, spike detection, crash
+recovery, the export, and (in CI, against Redpanda) the same pipeline on a real broker.
 
-Saved to:
-
-```
-models/bert_sentiment/
-```
-
-### 🟩 RoBERTa
-
-* `roberta-base`
-* Batch-size=8
-* Epochs=2
-
-Saved to:
-
-```
-models/roberta_sentiment/
-```
-
----
-
-## 📊 Model Performance
-
-A bar chart compares:
-
-* Logistic Regression
-* DistilBERT
-* RoBERTa
-
-Transformers outperform baseline in accuracy and contextual handling — consistent with literature.
-
----
-
-## 🔍 Aspect-Level Insights
-
-Using spaCy noun phrase extraction:
-
-* Extract most common nouns in top 500 positive reviews
-* Extract most common nouns in top 500 negative reviews
-
-Provides **business intelligence** (battery, sound, cable, warranty, etc.).
-
----
-
-## 📈 Visualizations
-
-* Sentiment class distribution
-* Model accuracy bars
-* Top aspects word frequency
-* Real-time streaming UI
-
----
-
-## 🖥️ Streamlit Real-Time Sentiment Simulator
-
-Features:
-
-* Upload CSV
-* Product search (e.g., “iPhone 15”)
-* Display product image
-* Stream N reviews with configurable interval
-* Predictions from:
-
-  * BERT pipeline
-  * RoBERTa pipeline
-  * TF-IDF Logistic baseline
-
-Color-coded:
-
-* 🟢 Positive
-* 🟡 Neutral
-* 🔴 Negative
-
----
-
-## 🏗️ System Architecture
-
-```
-Data Collection → Cleaning → Labeling → Train Test Split
-     ↓
-Baseline Model (TF-IDF + LR)
-     ↓
-Transformer Fine-Tuning (DistilBERT & RoBERTa)
-     ↓
-Evaluation → Aspect Extraction → Real-Time Web App
-```
-
----
-
-## 🛠️ Installation
+## Run it
 
 ```bash
-git clone https://github.com/anand25116/Real_time_analysis_and_Sentiment_detection
-cd Real_time_analysis_and_Sentiment_detection
-pip install -r requirements.txt
+make install
+make broker     # Redpanda in Docker, Kafka API on localhost:9092
+make all        # fetch → train → produce → consume → check → export
+# or, without Docker:
+make fetch && make local
 ```
 
-Run Streamlit app:
+## Research
 
-```bash
-streamlit run app.py
-```
+This started as a course project at Rutgers by **Anand Nareshkumar Patel**, **Anish Vishnu
+Shirodkar** and **Santanu Agarwal**, comparing TF-IDF + logistic regression with fine-tuned
+DistilBERT and RoBERTa on the same dataset. That work is in [`research/`](research/): the
+training notebook and the original Streamlit review simulator.
+[Video demo](https://drive.google.com/drive/folders/1pZVumiUZ8kDg64_L9Nos3egtc8w0X0O4).
 
----
+The streaming pipeline uses the logistic regression model because it scores tens of thousands of
+reviews per second on a CPU. The transformer models are more accurate but would need a GPU to keep
+up with the stream.
 
-## 📁 Repository Structure
+## Data
 
-```
-data/
-    Electronics.jsonl
-    electronics_reviews_clean.csv
-models/
-    tfidf.pkl
-    logreg.pkl
-    bert_sentiment/
-    roberta_sentiment/
-notebooks/
-streamlit_app/
-results/
-```
-
----
-
-## 🧬 Key Findings
-
-* Logistic Regression is efficient but shallow
-* Transformers excel when subtle context matters
-* RoBERTa > DistilBERT > Logistic Regression
-* Topic extraction adds **explainability**
-
----
-
-## 🧭 Applications
-
-| Domain           | Benefit                               |
-| ---------------- | ------------------------------------- |
-| E-commerce       | Detect failing products early         |
-| Marketing        | Track user response live              |
-| Customer Support | Prioritize negative surge             |
-| Research         | Classical vs Transformer benchmarking |
-
----
-
-## 🚀 Future Enhancements
-
-* Sliding window anomaly detection
-* Time-series sentiment drift
-* Prompt-based LLM evaluation
-* Multi-aspect sentiment tagging
-* Deploy app on Hugging Face Spaces
-* Kafka streaming integration
-
----
-
-## 📝 License
-
-MIT — open for academic + commercial experimentation.
-
----
-
-## ⭐ Support
-
-If this work helped you:
-**give the repo a star ⭐** — it motivates more research and open-source releases.
-
----
+[Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) (Hou et al., 2024, McAuley Lab,
+UC San Diego), Electronics category. Only short snippets are shown on the project page.

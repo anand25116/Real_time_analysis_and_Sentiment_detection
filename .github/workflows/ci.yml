@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - name: Start Redpanda
+        run: make broker
+      - name: Wait for the broker
+        run: |
+          for i in $(seq 1 30); do docker exec redpanda rpk cluster health | grep -q 'Healthy:.*true' && exit 0; sleep 2; done
+          docker logs redpanda; exit 1
+      # Unit tests, the in-memory end-to-end run, crash recovery, and the same pipeline on Kafka.
+      - run: pytest -q
+        env:
+          KAFKA_BOOTSTRAP: localhost:9092
