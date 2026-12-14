@@ -159,7 +159,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out-dir", type=Path, default=Path("data/bronze"))
     parser.add_argument("--limit", type=int, default=1_500_000)
-    parser.add_argument("--products", type=int, default=60, help="name this many most-reviewed products")
+    parser.add_argument("--products", type=int, default=400, help="name this many most-reviewed products")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     session = requests.Session()

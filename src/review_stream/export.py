@@ -54,8 +54,10 @@ def export(db: Path, bronze: Path, out: Path, extra_meta: dict, top_n: int = 40)
         stats.update({"batches": b[0], "batch_p95_ms": round(b[4] or 0, 1),
                       "events_per_second_processing": round(b[1] / ((b[2] + b[3]) / 1000)) if b[0] else None})
 
+        # products on the page: the most reviewed, plus every product that raised an alert
         top = [r[0] for r in con.execute(
             "select parent_asin from scored_reviews group by 1 order by count(*) desc, 1 limit ?", [top_n]).fetchall()]
+        top += [r[0] for r in con.execute("select distinct key from alerts order by 1").fetchall() if r[0] not in top]
         payload = {
             "meta": {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                      "source": "Amazon Reviews 2023, Electronics (McAuley Lab, UCSD)",
