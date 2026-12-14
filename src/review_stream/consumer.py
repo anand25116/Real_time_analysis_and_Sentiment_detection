@@ -120,13 +120,16 @@ def _write(con, rows, closed, alerts, closed_by, stats=None, checkpoint=None) ->
         if rows:
             batch = pa.Table.from_pylist(rows)  # noqa: F841  (read by DuckDB below)
             con.execute("insert or ignore into scored_reviews select * from batch")
+        # Arrow tables, not executemany: row-by-row inserts were ~1 ms each and dominated the run.
         if closed:
-            con.executemany("insert or replace into windows values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            [[w.key, w.start, w.n, w.pred_neg, w.pred_neu, w.pred_pos, w.star_neg,
-                              w.rating_sum, w.out_of_order, closed_by] for w in closed])
+            wins = pa.Table.from_pylist([  # noqa: F841
+                {"key": w.key, "window_start": w.start, "n": w.n, "pred_neg": w.pred_neg, "pred_neu": w.pred_neu,
+                 "pred_pos": w.pred_pos, "star_neg": w.star_neg, "rating_sum": w.rating_sum,
+                 "out_of_order": w.out_of_order, "closed_by": closed_by} for w in closed])
+            con.execute("insert or replace into windows select * from wins")
         if alerts:
-            con.executemany("insert or replace into alerts values (?, ?, ?, ?, ?, ?)",
-                            [[a.key, a.window_start, a.n, a.neg_share, a.baseline, a.z] for a in alerts])
+            alts = pa.Table.from_pylist([a.__dict__ for a in alerts])  # noqa: F841
+            con.execute("insert or replace into alerts select key, window_start, n, neg_share, baseline, z from alts")
         if checkpoint:
             offsets, agg, batches = checkpoint
             con.execute("insert or replace into checkpoint values (1, ?, ?, ?)",
