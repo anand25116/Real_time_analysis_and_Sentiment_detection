@@ -68,9 +68,9 @@ DistilBERT and RoBERTa on the same dataset. That work is in [`research/`](resear
 training notebook and the original Streamlit review simulator.
 [Video demo](https://drive.google.com/drive/folders/1pZVumiUZ8kDg64_L9Nos3egtc8w0X0O4).
 
-The streaming pipeline uses the logistic regression model because it scores tens of thousands of
-reviews per second on a CPU. The transformer models are more accurate but would need a GPU to keep
-up with the stream.
+The streaming pipeline uses the logistic regression model because it is fast on a CPU: the
+consumer scores, windows and stores about 7,700 reviews per second end to end on a GitHub Actions
+runner. The transformer models are more accurate but would need a GPU to keep up with the stream.
 
 ## Data
 
