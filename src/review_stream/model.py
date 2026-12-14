@@ -92,7 +92,10 @@ def main() -> None:
     parser.add_argument("--model", type=Path, default=Path("data/model/sentiment.joblib"))
     parser.add_argument("--metrics", type=Path, default=Path("data/model/metrics.json"))
     args = parser.parse_args()
-    m = train(args.reviews, args.model, args.metrics)
+    # Import by package name so the pickled pipeline references review_stream.model.preprocess,
+    # not __main__.preprocess (which the consumer could not load).
+    from review_stream.model import train as train_
+    m = train_(args.reviews, args.model, args.metrics)
     print(f"accuracy {m['accuracy']}, macro F1 {m['macro_f1']} on {m['eval_rows']} later reviews")
 
 

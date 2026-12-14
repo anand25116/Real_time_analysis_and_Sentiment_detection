@@ -55,3 +55,19 @@ def test_parse_review_anonymises_and_rejects_bad_rows():
     assert "AE123" not in json.dumps(row)
     assert source.parse_review(b'{"rating": null}') is None
     assert source.parse_review(b"not json") is None
+
+
+def test_product_lookup_finds_parent_asin_at_end_of_long_line(tmp_path):
+    import pyarrow.parquet as pq
+
+    lines = [json.dumps({"title": f"Thing {i}", "description": ["x" * 9000], "price": "$1,299.00" if i else None,
+                         "store": "S", "parent_asin": f"B{i}"}).encode() for i in range(5)]
+
+    class S:
+        def get(self, url, headers=None, stream=None, timeout=None):
+            return FlakyResponse(b"\n".join(lines), 200)
+
+    stats = source.fetch_products({"B1", "B3"}, tmp_path / "p.parquet", S())
+    assert stats["found"] == 2 and stats["meta_lines_scanned"] == 4
+    rows = {r["parent_asin"]: r for r in pq.read_table(tmp_path / "p.parquet").to_pylist()}
+    assert rows["B1"]["price"] == 1299.0 and rows["B3"]["title"] == "Thing 3"

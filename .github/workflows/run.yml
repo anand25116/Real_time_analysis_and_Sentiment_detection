@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: data/bronze
-          key: bronze-electronics-1500000-v1
+          key: bronze-electronics-1500000-v2
 
       - name: Fetch reviews
         if: steps.bronze.outputs.cache-hit != 'true'

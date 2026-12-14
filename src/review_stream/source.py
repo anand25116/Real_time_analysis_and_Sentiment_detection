@@ -29,7 +29,8 @@ log = logging.getLogger("source")
 BASE = "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023/resolve/main/raw"
 REVIEWS_URL = f"{BASE}/review_categories/Electronics.jsonl"
 META_URL = f"{BASE}/meta_categories/meta_Electronics.jsonl"
-PARENT_RE = re.compile(r'"parent_asin":\s*"([^"]+)"')
+# parent_asin sits near the *end* of each metadata line, after long descriptions and image lists
+PARENT_RE = re.compile(rb'"parent_asin":\s*"([^"]+)"')
 TEXT_LIMIT = 2000
 
 REVIEW_SCHEMA = pa.schema([
@@ -132,11 +133,12 @@ def fetch_products(asins: set[str], out: Path, session: requests.Session, url: s
     scanned = 0
     for line in stream_lines(url, session):
         scanned += 1
-        m = PARENT_RE.search(line[:4000].decode("utf-8", "ignore"))
-        if not m or m.group(1) not in wanted:
+        m = PARENT_RE.search(line)
+        asin = m.group(1).decode() if m else None
+        if asin not in wanted:
             continue
         found.append(parse_product(line))
-        wanted.discard(m.group(1))
+        wanted.discard(asin)
         if not wanted:
             break
     schema = pa.schema([("parent_asin", pa.string()), ("title", pa.string()), ("store", pa.string()),
